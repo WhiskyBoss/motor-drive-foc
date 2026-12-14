@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="zh-Hant"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>馬達磁場導向控制 Motor Drive FOC</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"PingFang TC","Microsoft JhengHei",sans-serif;background:#0b1020;color:#e8ecff}
+header{padding:22px 18px 8px;max-width:1120px;margin:auto}h1{margin:0;font-size:clamp(24px,5vw,40px)}h1 span{color:#7dd3fc;font-size:.55em;display:block;letter-spacing:.08em}
+.sub{color:#a5b4d4;line-height:1.6}main{max-width:1120px;margin:auto;padding:12px 16px 30px;display:grid;gap:16px}
+.card{background:#141b33;border:1px solid #26325c;border-radius:16px;padding:16px;box-shadow:0 8px 28px rgba(0,0,0,.35)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
+label{font-size:13px;color:#a5b4d4;display:grid;gap:5px}input,select{background:#0b1020;color:#fff;border:1px solid #33437a;border-radius:9px;padding:9px;width:100%}
+button{background:#7dd3fc;color:#0b1020;border:0;border-radius:10px;padding:11px 16px;font-weight:800;cursor:pointer}button.alt{background:#1c2747;color:#dbeafe;border:1px solid #33437a}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:10px}
+.stat{background:#0b1020;border-radius:12px;padding:12px}.stat b{font-size:21px;color:#7dd3fc;display:block}.stat small{color:#a5b4d4}
+canvas{width:100%;height:290px;display:block;background:#070b18;border-radius:12px}
+.note{font-size:13px;color:#c3cdea;line-height:1.75}footer{max-width:1120px;margin:auto;padding:0 18px 34px;color:#7c8ab0;font-size:12px;line-height:1.7}
+.legend{font-size:12px;color:#a5b4d4}.badge{display:inline-block;border:1px solid #7dd3fc;color:#7dd3fc;border-radius:999px;padding:2px 10px;font-size:12px}
+</style></head><body>
+<header><h1>馬達磁場導向控制<span>MOTOR DRIVE FOC · PMSM</span></h1>
+<p class="sub">永磁同步馬達（PMSM）的 <b>Clarke / Park 變換</b>把三相電流轉到隨轉子旋轉的 d/q 座標系，讓磁通（d 軸）與轉矩（q 軸）像直流馬達一樣解耦控制；雙 PI 電流迴路輸出 v<sub>d</sub>/v<sub>q</sub>，經反 Park 與 <b>SVPWM</b> 調變成三相佔空比。參數為<b>教學示意範例</b>（表貼式 PMSM），含電壓飽和（六邊形限制）與 PI 抗積分飽和（anti-windup）。</p></header>
+<main>
+<section class="card"><h2>🎛️ 指令與參數</h2><div class="grid">
+<label>控制模式<select id="mode"><option value="current">電流模式 (id/iq)</option><option value="speed">速度模式 (外迴路 PI)</option></select></label>
+<label>i<sub>d</sub>* 指令 (A)<input id="idRef" type="number" value="0" step="1" min="-20" max="20"></label>
+<label>i<sub>q</sub>* 指令 (A)<input id="iqRef" type="number" value="12" step="1" min="-30" max="30"></label>
+<label>速度指令 (rpm)<input id="rpmRef" type="number" value="1500" step="100" min="-4000" max="4000"></label>
+<label>負載轉矩 (N·m)<input id="loadT" type="number" value="6" step="0.5" min="0" max="20"></label>
+<label>直流母線 V<sub>dc</sub> (V)<input id="vdc" type="number" value="310" step="10" min="48" max="600"></label>
+<label>電流 PI 頻寬 (Hz)<input id="bw" type="number" value="300" step="50" min="50" max="1500"></label>
+<label>模擬時間 (s)<input id="dur" type="number" value="0.6" step="0.1" min="0.1" max="2"></label>
+</div>
+<p class="note">馬達參數（示意）：極對數 p=4，R<sub>s</sub>=0.35 Ω，L<sub>d</sub>=L<sub>q</sub>=2.2 mH，永磁磁通 ψ<sub>f</sub>=0.11 Wb，慣量 J=0.004 kg·m²，黏滯 B=0.001。轉矩 T<sub>e</sub>=1.5·p·[ψ<sub>f</sub>i<sub>q</sub>+(L<sub>d</sub>−L<sub>q</sub>)i<sub>d</sub>i<sub>q</sub>]。</p>
+<p class="row"><button id="runBtn">▶ 執行 FOC 模擬</button><button id="satBtn" class="alt">⚡ 試試電壓飽和（Vdc=80V 高速）</button><span class="badge" id="satBadge">未飽和</span></p></section>
+
+<section class="card"><h2>📈 波形</h2><div class="stats">
+<div class="stat"><small>穩態 i<sub>d</sub> (A)</small><b id="sId">—</b></div>
+<div class="stat"><small>穩態 i<sub>q</sub> (A)</small><b id="sIq">—</b></div>
+<div class="stat"><small>轉速 (rpm)</small><b id="sRpm">—</b></div>
+<div class="stat"><small>電磁轉矩 (N·m)</small><b id="sTe">—</b></div>
+<div class="stat"><small>電壓利用率 |v|/(Vdc/√3)</small><b id="sUtil">—</b></div>
+<div class="stat"><small>飽和時間占比</small><b id="sSat">—</b></div>
+</div>
+<p class="legend"><span style="color:#7dd3fc">— i<sub>d</sub></span> <span style="color:#fbbf24">— i<sub>q</sub></span> <span style="color:#80ed99">— 轉速/100</span> <span style="color:#f472b6">— i<sub>a</sub></span>（取樣顯示）</p>
+<canvas id="chart" width="1000" height="290"></canvas><p class="note" id="insight"></p></section>
+
+<section class="card"><h2>🧮 變換與 SVPWM 檢視器</h2>
+<div class="grid">
+<label>i<sub>a</sub> (A)<input id="ta" type="number" value="10" step="1"></label>
+<label>i<sub>b</sub> (A)<input id="tb" type="number" value="-5" step="1"></label>
+<label>轉子電角 θ (°)<input id="ttheta" type="number" value="30" step="5"></label>
+<label>v<sub>α</sub> (V)<input id="tva" type="number" value="80" step="5"></label>
+<label>v<sub>β</sub> (V)<input id="tvb" type="number" value="40" step="5"></label>
+</div><p class="row" style="margin-top:12px"><button id="calcBtn" class="alt">計算 Clarke/Park + SVPWM</button></p>
+<p class="note" id="calcOut"></p>
+<p class="note">Clarke（幅值不變）：i<sub>α</sub>=i<sub>a</sub>，i<sub>β</sub>=(i<sub>a</sub>+2i<sub>b</sub>)/√3（i<sub>c</sub>=−i<sub>a</sub>−i<sub>b</sub>）。
+Park：i<sub>d</sub>=i<sub>α</sub>cosθ+i<sub>β</sub>sinθ，i<sub>q</sub>=−i<sub>α</sub>sinθ+i<sub>β</sub>cosθ。
+SVPWM 線性區上限 |v|=V<sub>dc</sub>/√3（比 SPWM 的 V<sub>dc</sub>/2 高 15.5%）；超出時本模擬以等比例縮放 v<sub>d</sub>/v<sub>q</sub>（保方向）並凍結積分器，避免 windup 造成超調震盪。電流迴路含前饋解耦：v<sub>d</sub> −= ω<sub>e</sub>L<sub>q</sub>i<sub>q</sub>，v<sub>q</sub> += ω<sub>e</sub>(L<sub>d</sub>i<sub>d</sub>+ψ<sub>f</sub>)。</p></section>
+</main>
+<footer>免責聲明：本網站為非營利教育用途之教學模型／示意模擬，馬達參數為範例數值，未含死區、感測器雜訊、磁飽和與溫度效應，不構成驅動器設計或操作建議。實機調試請依製造商手冊並注意高壓安全。</footer>
+<script>
+"use strict";
+var $=function(id){return document.getElementById(id)};
+var SQ3=Math.sqrt(3);
+var MOTOR={p:4,Rs:0.35,Ld:0.0022,Lq:0.0022,psi:0.11,J:0.004,B:0.001};
+/* ---- transforms ---- */
+function clarke(ia,ib,ic){ return {alpha:(2/3)*(ia-0.5*ib-0.5*ic), beta:(2/3)*(SQ3/2)*(ib-ic)}; }
+function invClarke(alpha,beta){ return {a:alpha, b:-0.5*alpha+(SQ3/2)*beta, c:-0.5*alpha-(SQ3/2)*beta}; }
+function park(alpha,beta,theta){ var c=Math.cos(theta),s=Math.sin(theta);
+  return {d:alpha*c+beta*s, q:-alpha*s+beta*c}; }
+function invPark(d,q,theta){ var c=Math.cos(theta),s=Math.sin(theta);
+  return {alpha:d*c-q*s, beta:d*s+q*c}; }
+/* ---- SVPWM: returns duties 0..1, sector 1..6, saturation flag ---- */
+function svpwm(vAlpha,vBeta,Vdc){
+  var mag=Math.hypot(vAlpha,vBeta), vmax=Vdc/SQ3, saturated=mag>vmax&&mag>0;
+  var va=vAlpha,vb=vBeta;
+  if(saturated){va*=vmax/mag;vb*=vmax/mag}
+  var angle=Math.atan2(vb,va); if(angle<0)angle+=2*Math.PI;
+  var sector=Math.floor(angle/(Math.PI/3))+1; if(sector>6)sector=6;
+  var a=angle-(sector-1)*Math.PI/3, m=Math.hypot(va,vb)/vmax; // m<=1 in linear region
+  var t1=m*Math.sin(Math.PI/3-a), t2=m*Math.sin(a), t0=Math.max(0,1-t1-t2);
+  // dwell fractions mapped to phase duties per sector (standard table)
+  var dutyTable=[ // [da,db,dc] as coefficients of [t0/2, t1, t2] ordering per sector
+    null,
+    [t0/2+t1+t2, t0/2+t2, t0/2],
+    [t0/2+t1, t0/2+t1+t2, t0/2],
+    [t0/2, t0/2+t1+t2, t0/2+t2],
+    [t0/2, t0/2+t1, t0/2+t1+t2],
+    [t0/2+t2, t0/2, t0/2+t1+t2],
+    [t0/2+t1+t2, t0/2, t0/2+t1]
+  ];
+  var d=dutyTable[sector];
+  return {da:d[0],db:d[1],dc:d[2],sector:sector,t1:t1,t2:t2,t0:t0,saturated:saturated,
+    utilization:mag/vmax};
+}
+function torque(id,iq,m){ m=m||MOTOR; return 1.5*m.p*(m.psi*iq+(m.Ld-m.Lq)*id*iq); }
+/* ---- closed-loop simulation (fixed-step RK2 on dq plant + mechanics) ---- */
+function simulate(o){
+  var m=o.motor||MOTOR, dt=o.dt||0.0001, dur=o.dur||0.6, steps=Math.round(dur/dt);
+  var wc=2*Math.PI*(o.bw||300);
+  var KpD=m.Ld*wc, KiD=m.Rs*wc, KpQ=m.Lq*wc, KiQ=m.Rs*wc;
+  var id=0,iq=0,wm=0,theta=0,intD=0,intQ=0,intW=0,satCount=0;
+  var vmax=o.Vdc/SQ3, rec=[];
+  var recEvery=Math.max(1,Math.round(steps/600));
+  for(var k=0;k<steps;k++){
+    var t=k*dt, we=m.p*wm;
+    var iqRef=o.iqRef;
+    if(o.mode==="speed"){
+      var wRef=o.rpmRef*2*Math.PI/60, eW=wRef-wm;
+      intW+=eW*dt; intW=Math.max(-30,Math.min(30,intW));
+      iqRef=Math.max(-30,Math.min(30,0.08*eW+2.0*intW));
+    }
+    var eD=o.idRef-id, eQ=iqRef-iq;
+    var vd=KpD*eD+KiD*intD-we*m.Lq*iq;              // PI + decoupling feedforward
+    var vq=KpQ*eQ+KiQ*intQ+we*(m.Ld*id+m.psi);
+    var vmag=Math.hypot(vd,vq), sat=vmag>vmax;
+    if(sat){vd*=vmax/vmag;vq*=vmax/vmag;satCount++}
+    else{intD+=eD*dt;intQ+=eQ*dt}                   // conditional integration anti-windup
+    // plant: did/dt=(vd-Rs id+we Lq iq)/Ld ; diq/dt=(vq-Rs iq-we(Ld id+psi))/Lq
+    function deriv(id_,iq_,wm_){var we_=m.p*wm_;return [
+      (vd-m.Rs*id_+we_*m.Lq*iq_)/m.Ld,
+      (vq-m.Rs*iq_-we_*(m.Ld*id_+m.psi))/m.Lq,
+      (torque(id_,iq_,m)-o.loadT-m.B*wm_)/m.J];}
+    var k1=deriv(id,iq,wm), k2=deriv(id+k1[0]*dt/2,iq+k1[1]*dt/2,wm+k1[2]*dt/2);
+    id+=k2[0]*dt;iq+=k2[1]*dt;wm+=k2[2]*dt;theta=(theta+m.p*wm*dt)%(2*Math.PI);
+    if(k%recEvery===0||k===steps-1){
+      var ab=invPark(id,iq,theta), abc=invClarke(ab.alpha,ab.beta);
+      rec.push({t:t,id:id,iq:iq,rpm:wm*60/(2*Math.PI),te:torque(id,iq,m),
+        ia:abc.a,vd:vd,vq:vq,util:Math.hypot(vd,vq)/vmax,sat:sat,theta:theta});
+    }
+  }
+  var tail=rec.slice(-Math.max(1,Math.floor(rec.length/10)));
+  function avg(key){return tail.reduce(function(s,r){return s+r[key]},0)/tail.length}
+  return {series:rec,final:{id:avg("id"),iq:avg("iq"),rpm:avg("rpm"),te:avg("te"),util:avg("util")},
+    satRatio:satCount/steps,steps:steps};
+}
+function readOpts(){return {mode:$("mode").value,idRef:+$("idRef").value,iqRef:+$("iqRef").value,
+  rpmRef:+$("rpmRef").value,loadT:+$("loadT").value,Vdc:+$("vdc").value,bw:+$("bw").value,dur:+$("dur").value}}
+var last=null;
+function draw(res){
+  var c=$("chart"),ctx=null;try{ctx=c.getContext&&c.getContext("2d")}catch(e){}
+  if(!ctx)return;var W=c.width,H=c.height;ctx.clearRect(0,0,W,H);
+  var s=res.series,maxV=5;s.forEach(function(r){maxV=Math.max(maxV,Math.abs(r.id),Math.abs(r.iq),Math.abs(r.ia),Math.abs(r.rpm)/100)});
+  var pad=36,zeroY=H/2,scale=(H/2-16)/maxV;
+  ctx.strokeStyle="#33437a";ctx.beginPath();ctx.moveTo(pad,zeroY);ctx.lineTo(W-10,zeroY);ctx.stroke();
+  ctx.fillStyle="#a5b4d4";ctx.font="11px sans-serif";ctx.fillText("+"+maxV.toFixed(0),4,18);ctx.fillText("-"+maxV.toFixed(0),4,H-8);
+  function line(key,color,div){ctx.strokeStyle=color;ctx.lineWidth=2;ctx.beginPath();
+    s.forEach(function(r,i){var x=pad+(W-pad-12)*i/(s.length-1),y=zeroY-(r[key]/(div||1))*scale;i?ctx.lineTo(x,y):ctx.moveTo(x,y)});
+    ctx.stroke();ctx.lineWidth=1}
+  line("ia","#f472b6");line("id","#7dd3fc");line("iq","#fbbf24");line("rpm","#80ed99",100);
+}
+function run(){var o=readOpts(),res=simulate(o);last=res;var f=res.final;
+  $("sId").textContent=f.id.toFixed(2);$("sIq").textContent=f.iq.toFixed(2);
+  $("sRpm").textContent=f.rpm.toFixed(0);$("sTe").textContent=f.te.toFixed(2);
+  $("sUtil").textContent=(f.util*100).toFixed(0)+"%";
+  $("sSat").textContent=(res.satRatio*100).toFixed(1)+"%";
+  $("satBadge").textContent=res.satRatio>0.02?"⚠️ 電壓飽和中":"未飽和";
+  $("insight").textContent=res.satRatio>0.02
+    ?"電壓指令超出 SVPWM 線性區（Vdc/√3），已等比例縮放並凍結積分器：電流追不上指令、轉矩不足。實務上以弱磁控制（負 id 抵銷 ψf）擴展高速區——試著在電流模式給 id*=−8 A 觀察利用率下降。"
+    :"d/q 解耦成功：id 維持指令（磁通）、iq 決定轉矩，兩者互不干擾；ia 為正弦三相電流之一。提高頻寬可加快電流響應，但實機受取樣與死區限制。";
+  draw(res);return res;
+}
+function calc(){
+  var ia=+$("ta").value,ib=+$("tb").value,ic=-ia-ib,th=+$("ttheta").value*Math.PI/180;
+  var ab=clarke(ia,ib,ic),dq=park(ab.alpha,ab.beta,th);
+  var sv=svpwm(+$("tva").value,+$("tvb").value,+$("vdc").value);
+  $("calcOut").textContent="ic = "+ic.toFixed(2)+" A；iα = "+ab.alpha.toFixed(2)+" A，iβ = "+ab.beta.toFixed(2)+
+   " A → id = "+dq.d.toFixed(2)+" A，iq = "+dq.q.toFixed(2)+" A（|i| = "+Math.hypot(dq.d,dq.q).toFixed(2)+
+   " A，幅值不變）。SVPWM：扇區 "+sv.sector+"，佔空比 da/db/dc = "+sv.da.toFixed(3)+" / "+sv.db.toFixed(3)+" / "+sv.dc.toFixed(3)+
+   "，利用率 "+(sv.utilization*100).toFixed(0)+"%"+(sv.saturated?"（⚠️ 超出線性區，已縮放）":"（線性區內）")+"。";
+  return {ab:ab,dq:dq,sv:sv};
+}
+$("runBtn").addEventListener("click",run);
+$("calcBtn").addEventListener("click",calc);
+$("satBtn").addEventListener("click",function(){$("mode").value="speed";$("rpmRef").value=3000;$("vdc").value=80;run()});
+run();calc();
+window.__app={clarke:clarke,invClarke:invClarke,park:park,invPark:invPark,svpwm:svpwm,
+  torque:torque,simulate:simulate,MOTOR:MOTOR,run:run,calc:calc,getLast:function(){return last}};
+</script></body></html>
